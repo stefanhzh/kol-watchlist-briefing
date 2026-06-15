@@ -45,3 +45,22 @@ accounts:
     fetch_limit: 5
     enrichment_level: episode_notes
     source_mode: public_page
+
+  - platform: xiaoyuzhou
+    podcast_url: https://www.xiaoyuzhoufm.com/podcast/686a1832222ae2de21fea940
+    display_name: WhynotTV Podcast
+    priority: high
+    topics: [ai, technology, developer-tools]
+    fetch_limit: 10
+    enrichment_level: episode_notes
+    source_mode: public_page
+
+  - platform: we_mp_rss
+    display_name: WeChat Public Accounts
+    priority: high
+    topics: [ai, investing, macro, policy]
+    fetch_limit: 30
+    enrichment_level: fulltext
+    source_mode: local_sqlite
+    # Set WE_MP_RSS_DB_PATH on each machine instead of committing a private db_path.
+    stale_after_hours: 48

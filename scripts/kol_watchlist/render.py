@@ -54,7 +54,9 @@ def render_markdown(report: WatchlistReport) -> str:
 
     lines.extend(["", "## 抓取诊断", ""])
     for summary in report.source_summaries:
-        note = summary.get("error") or "; ".join(summary.get("diagnostics") or [])
+        note_parts = [str(summary.get("error") or "").strip()]
+        note_parts.extend(str(item).strip() for item in (summary.get("diagnostics") or []) if str(item).strip())
+        note = "; ".join(part for part in note_parts if part)
         lines.append(
             "- {platform} / {account}: {status}, {count} items{note}".format(
                 platform=_md(summary.get("platform")),

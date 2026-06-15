@@ -25,18 +25,25 @@ class WeMpRssProvider(BaseProvider):
                 account=account,
                 status="not_configured",
                 error="Missing or invalid We-MP-RSS db_path/db_paths.",
+                diagnostics=[
+                    "Set WE_MP_RSS_DB_PATH or configure db_path before daily WeChat updates can run.",
+                    "If We-MP-RSS is already installed, confirm the local SQLite database path on this computer.",
+                ],
             )
 
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
+        latest_rows: list[dict[str, Any]] = []
         cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours) if lookback_hours > 0 else None
         for index, db_path in enumerate(db_paths, start=1):
             try:
                 rows.extend(self._fetch_db_rows(db_path, account, cutoff=cutoff, limit=max(account.fetch_limit * 3, 20)))
+                latest_rows.extend(self._fetch_db_rows(db_path, account, cutoff=None, limit=1))
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"database[{index}]: {exc.__class__.__name__}: {exc}")
 
         rows.sort(key=lambda row: int(row.get("publish_time") or 0), reverse=True)
+        latest_rows.sort(key=lambda row: int(row.get("publish_time") or 0), reverse=True)
         items: list[WatchItem] = []
         seen_urls: set[str] = set()
         for row in rows:
@@ -53,7 +60,14 @@ class WeMpRssProvider(BaseProvider):
         status = "ok" if items or not errors else "failed"
         if items and errors:
             status = "partial"
-        return ProviderResult(account=account, items=items, status=status, error="; ".join(errors))
+        diagnostics = self._build_diagnostics(account, latest_rows, lookback_hours=lookback_hours)
+        return ProviderResult(
+            account=account,
+            items=items,
+            status=status,
+            error="; ".join(errors),
+            diagnostics=diagnostics,
+        )
 
     def _resolve_db_paths(self, account: WatchAccount) -> list[Path]:
         candidates: list[str] = []
@@ -166,6 +180,39 @@ class WeMpRssProvider(BaseProvider):
             state_key=f"we_mp_rss:{mp_id or mp_name}",
         )
 
+    def _build_diagnostics(
+        self,
+        account: WatchAccount,
+        latest_rows: list[dict[str, Any]],
+        *,
+        lookback_hours: int,
+    ) -> list[str]:
+        if latest_rows:
+            latest_time = _unix_to_datetime(latest_rows[0].get("publish_time"))
+            if latest_time is None:
+                return []
+            stale_after_hours = _stale_after_hours(account)
+            age_hours = (datetime.now(timezone.utc) - latest_time).total_seconds() / 3600
+            if age_hours > stale_after_hours:
+                return [
+                    (
+                        "No recent We-MP-RSS articles found. Latest matching article is "
+                        f"{latest_time.astimezone().isoformat(timespec='seconds')}; "
+                        "check whether We-MP-RSS login/session or scheduled crawling has expired."
+                    )
+                ]
+            return []
+        if account.include_mp_names or account.include_mp_ids:
+            return [
+                "No We-MP-RSS articles matched the configured public-account filters; confirm include_mp_names/include_mp_ids."
+            ]
+        return [
+            (
+                f"No We-MP-RSS articles found in the last {lookback_hours}h or in the local archive; "
+                "check whether We-MP-RSS has crawled successfully and whether login/session is valid."
+            )
+        ]
+
 
 def _split_paths(value: str) -> list[str]:
     if not value:
@@ -185,6 +232,27 @@ def _unix_to_iso(value: Any) -> str:
         return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
     except (OverflowError, OSError, ValueError):
         return ""
+
+
+def _unix_to_datetime(value: Any) -> datetime | None:
+    try:
+        timestamp = int(value)
+    except (TypeError, ValueError):
+        return None
+    if timestamp <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(timestamp, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _stale_after_hours(account: WatchAccount) -> int:
+    raw_value = account.raw.get("stale_after_hours") if isinstance(account.raw, dict) else None
+    try:
+        return max(1, int(raw_value))
+    except (TypeError, ValueError):
+        return 48
 
 
 def _text_preview(value: str, max_chars: int = 260) -> str:

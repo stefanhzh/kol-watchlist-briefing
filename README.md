@@ -180,6 +180,24 @@ python -X utf8 -m scripts.kol_watchlist.cli add-xiaoyuzhou "https://www.xiaoyuzh
 
 你需要先在自己的电脑上运行 We-MP-RSS，并让它已经抓到文章。然后把数据库路径配置到本地环境或 `config/kol_watchlist.yaml`。
 
+推荐把数据库路径放在本机环境变量里，不要提交真实路径：
+
+```powershell
+$path = "C:\path\to\we_mp_rss.db"
+$env:WE_MP_RSS_DB_PATH = $path
+[Environment]::SetEnvironmentVariable("WE_MP_RSS_DB_PATH", $path, "User")
+```
+
+设置后运行：
+
+```bash
+python -X utf8 -m scripts.kol_watchlist.cli doctor
+```
+
+如果显示 `we_mp_rss / WeChat Public Accounts: Ready. Local database file is accessible.`，就说明这台机器已经能在每日 KOL watchlist 日报里读取公众号文章。
+
+默认示例配置已经包含一个 `WeChat Public Accounts` 来源，它会读取 `WE_MP_RSS_DB_PATH`。如果数据库没有配置、不可读，或长期没有新文章，日报的“抓取诊断”区会提醒检查 We-MP-RSS 数据库路径、登录/session 或定时抓取是否失效。默认超过 `48` 小时没有匹配新文章会提醒，可以用 `stale_after_hours` 调整。
+
 如果只想关注其中几个公众号，可以用 `include_mp_names`。例如：
 
 ```yaml
@@ -194,6 +212,7 @@ python -X utf8 -m scripts.kol_watchlist.cli add-xiaoyuzhou "https://www.xiaoyuzh
   fetch_limit: 20
   enrichment_level: fulltext
   source_mode: local_sqlite
+  stale_after_hours: 48
 ```
 
 这类本地路径不要提交到 GitHub，也不要发到报告正文里。
@@ -323,8 +342,9 @@ reports/kol_watchlist_deep_dive/<运行时间>/
 1. 安装依赖。
 2. 运行 `python -X utf8 -m scripts.kol_watchlist.cli init`。
 3. 运行 `python -X utf8 -m scripts.kol_watchlist.cli doctor`。
-4. 添加自己的关注源。
-5. 运行 `python -X utf8 -m scripts.kol_watchlist.cli run --dry-run`。
+4. 如果要启用微信公众号，先运行 We-MP-RSS，并设置 `WE_MP_RSS_DB_PATH` 到本机 SQLite 数据库。
+5. 添加自己的关注源。
+6. 运行 `python -X utf8 -m scripts.kol_watchlist.cli run --dry-run`。
 
 不要直接复制你的：
 
