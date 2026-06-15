@@ -123,6 +123,7 @@ Use these preferred inputs:
 - Telegram public channel via RSSHub: `https://rsshub.app/telegram/channel/CHANNEL_USERNAME`.
 
 Use `priority`, `topics`, `fetch_limit`, `include_replies`, `include_comments`, and `enrichment_level` when adding sources. Prefer `priority: high` only for sources the user explicitly says are important.
+For We-MP-RSS, prefer `WE_MP_RSS_DB_PATH` or `WE_MP_RSS_DB_PATHS` on each machine instead of committing private `db_path` values. Use `stale_after_hours` to control when the briefing should warn that We-MP-RSS may not be crawling because login/session or scheduling has expired.
 
 ## Output Expectations
 
@@ -131,6 +132,7 @@ Briefings are written under `reports/kol_watchlist/<timestamp>/`.
 The report should rank items by importance, not just time. Explain that the current MVP score uses account priority, topic match, recency, engagement signals when present, content type, enrichment status, and source reliability.
 
 The current MVP summary is extracted from source metadata, RSS descriptions, Xiaoyuzhou show notes, or local We-MP-RSS article text. It is not yet a universal LLM-generated summary unless a later summarizer is added.
+For We-MP-RSS, the report diagnostics should surface missing database paths and stale archives so the user knows to check `WE_MP_RSS_DB_PATH`, local We-MP-RSS login/session, or the crawler schedule.
 
 ## Migration Notes
 
@@ -140,7 +142,8 @@ For coworkers:
 2. Install `requirements.txt`.
 3. Run `python -X utf8 -m scripts.kol_watchlist.cli init`.
 4. Run `python -X utf8 -m scripts.kol_watchlist.cli doctor`.
-5. Add local-only sources to `config/kol_watchlist.yaml`; do not commit that file.
-6. Run a dry run before scheduling: `python -X utf8 -m scripts.kol_watchlist.cli run --dry-run`.
+5. If WeChat public-account monitoring is needed, run We-MP-RSS locally and set `WE_MP_RSS_DB_PATH` to its SQLite database.
+6. Add local-only sources to `config/kol_watchlist.yaml`; do not commit that file.
+7. Run a dry run before scheduling: `python -X utf8 -m scripts.kol_watchlist.cli run --dry-run`.
 
 Scheduled daily runs can use the Codex app automation/heartbeat system, Windows Task Scheduler, cron, or any existing daily pipeline runner. During development, keep manual trigger as the default.

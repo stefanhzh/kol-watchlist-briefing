@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import io
 import json
+import os
 from types import ModuleType, SimpleNamespace
 from pathlib import Path
 import sys
@@ -125,7 +126,7 @@ accounts:
         )
         provider = RssProvider()
         with patch.object(provider, "request_text", return_value=RSS_FIXTURE):
-            result = provider.fetch(account, lookback_hours=48)
+            result = provider.fetch(account, lookback_hours=24 * 7)
         self.assertEqual(result.status, "ok")
         self.assertEqual(len(result.items), 1)
         self.assertEqual(result.items[0].title, "New AI agent workflow")
@@ -143,7 +144,7 @@ accounts:
         )
         provider = YouTubeProvider()
         with patch.object(provider, "request_text", return_value=YOUTUBE_FIXTURE):
-            result = provider.fetch(account, lookback_hours=48)
+            result = provider.fetch(account, lookback_hours=24 * 7)
         self.assertEqual(len(result.items), 1)
         item = result.items[0]
         self.assertEqual(item.platform, "youtube")
@@ -543,6 +544,33 @@ accounts:
             result = WeMpRssProvider().fetch(account, lookback_hours=24 * 30)
         self.assertEqual(result.items, [])
 
+    def test_we_mp_rss_provider_warns_when_db_path_missing(self) -> None:
+        account = WatchAccount(
+            platform="we_mp_rss",
+            display_name="WeChat Public Accounts",
+            fetch_limit=5,
+        )
+        with patch.dict(os.environ, {}, clear=True):
+            result = WeMpRssProvider().fetch(account, lookback_hours=24)
+        self.assertEqual(result.status, "not_configured")
+        self.assertIn("WE_MP_RSS_DB_PATH", " ".join(result.diagnostics))
+
+    def test_we_mp_rss_provider_warns_when_archive_is_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "we_mp_rss.db"
+            self._create_we_mp_rss_db(db_path, published_at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+            account = WatchAccount(
+                platform="we_mp_rss",
+                display_name="WeChat Public Accounts",
+                db_path=str(db_path),
+                fetch_limit=5,
+                raw={"stale_after_hours": 1},
+            )
+            result = WeMpRssProvider().fetch(account, lookback_hours=24)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.items, [])
+        self.assertIn("login/session", " ".join(result.diagnostics))
+
     def test_xiaoyuzhou_provider_reads_podcast_page_and_episode_notes(self) -> None:
         account = WatchAccount(
             platform="xiaoyuzhou",
@@ -561,7 +589,7 @@ accounts:
             return XIAOYUZHOU_PODCAST_FIXTURE
 
         with patch.object(provider, "request_text", side_effect=fake_request):
-            result = provider.fetch(account, lookback_hours=48)
+            result = provider.fetch(account, lookback_hours=24 * 7)
 
         self.assertEqual(result.status, "ok")
         self.assertEqual(len(result.items), 1)
@@ -590,13 +618,13 @@ accounts:
             return XIAOYUZHOU_PODCAST_FIXTURE
 
         with patch.object(provider, "request_text", side_effect=fake_request):
-            result = provider.fetch(account, lookback_hours=48)
+            result = provider.fetch(account, lookback_hours=24 * 7)
 
         self.assertEqual(len(result.items), 1)
         self.assertIn("https://www.xiaoyuzhoufm.com/podcast/PODCAST_1", seen_urls)
 
-    def _create_we_mp_rss_db(self, db_path: Path) -> None:
-        published_at = datetime(2026, 6, 11, 1, 0, tzinfo=timezone.utc)
+    def _create_we_mp_rss_db(self, db_path: Path, published_at: datetime | None = None) -> None:
+        published_at = published_at or datetime(2026, 6, 11, 1, 0, tzinfo=timezone.utc)
         connection = sqlite3.connect(db_path)
         try:
             connection.executescript(
