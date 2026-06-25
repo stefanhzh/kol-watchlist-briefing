@@ -35,11 +35,15 @@ class XiaohongshuProvider(BaseProvider):
         lookback_days = max(1, ceil(lookback_hours / 24))
         try:
             raw_items = self._search(query, lookback_days=lookback_days, limit=account.fetch_limit, config=config)
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                error = f"{exc.__class__.__name__}: {exc}"
+            else:
+                error = f"{exc.__class__.__name__}: {exc}"
             return ProviderResult(
                 account=account,
                 status="failed",
-                error=f"{exc.__class__.__name__}: {exc}",
+                error=error,
                 diagnostics=[
                     "Xiaohongshu is experimental and depends on a logged-in local MCP/MediaCrawler setup.",
                     "Set XIAOHONGSHU_MCP_API_BASE or start a logged-in Chrome CDP session for steadier capture.",
@@ -57,17 +61,8 @@ class XiaohongshuProvider(BaseProvider):
         return ProviderResult(account=account, items=items, status=status, diagnostics=diagnostics)
 
     def _search(self, query: str, *, lookback_days: int, limit: int, config: dict[str, Any]) -> list[Any]:
-        try:
-            from scripts.cross_platform_search.connectors.xiaohongshu_cn import search
-        except Exception:  # noqa: BLE001
-            return _search_xiaohongshu_mcp(query, limit=limit, config=config)
-        return search(
-            query,
-            lookback_days=lookback_days,
-            limit=limit,
-            config=config,
-            timeout=int(config.get("timeout_seconds") or 90),
-        )
+        del lookback_days
+        return _search_xiaohongshu_mcp(query, limit=limit, config=config)
 
     def _to_watch_item(self, account: WatchAccount, raw_item: Any) -> WatchItem | None:
         title = clean_text(_field(raw_item, "title") or _field(raw_item, "summary"))

@@ -111,14 +111,16 @@ def transcript_environment_diagnostics() -> list[str]:
 
     yt_dlp = _yt_dlp_executable()
     ffmpeg = _ffmpeg_executable()
+    local_backend = _local_asr_backend()
     openai_ready = bool(os.environ.get("OPENAI_API_KEY"))
     diagnostics = [
         f"YouTube public captions: {'ready' if yt_dlp else 'missing yt-dlp'}",
-        f"ASR transcription: {'ready' if openai_ready else 'missing OPENAI_API_KEY'}",
-        f"Audio/video preprocessing: {'ready' if ffmpeg else 'missing ffmpeg'}",
+        f"Free local ASR: {'ready via ' + local_backend if local_backend else 'missing faster-whisper or openai-whisper'}",
+        f"OpenAI ASR: {'ready' if openai_ready else 'not configured'}",
+        f"Audio/video preprocessing: {'ready' if ffmpeg else 'missing ffmpeg; local ASR may still read m4a/mp3 directly'}",
     ]
-    if not openai_ready or not ffmpeg:
-        diagnostics.append("Xiaoyuzhou/Bilibili full transcripts require ASR plus ffmpeg; otherwise the report falls back to shownotes/description.")
+    if not local_backend and not openai_ready:
+        diagnostics.append("Xiaoyuzhou/Bilibili full transcripts need either free local Whisper or OPENAI_API_KEY; otherwise the report falls back to shownotes/description.")
     return diagnostics
 
 
@@ -246,6 +248,13 @@ def _xiaoyuzhou_audio_url(html: str) -> str:
 
 
 def _transcribe_media(media_path: Path, item_dir: Path) -> str:
+    if _prefer_local_asr():
+        transcript = _transcribe_media_local(media_path)
+        transcript = clean_text(transcript)
+        if transcript:
+            (item_dir / "transcript.txt").write_text(transcript, encoding="utf-8")
+        return transcript
+
     chunks = _prepare_audio_chunks(media_path, item_dir)
     transcript_parts: list[str] = []
     for index, chunk in enumerate(chunks, start=1):
@@ -335,6 +344,47 @@ def _transcribe_audio_chunk(path: Path) -> str:
     return clean_text(str(response or ""))
 
 
+def _transcribe_media_local(path: Path) -> str:
+    backend = _local_asr_backend()
+    if backend == "faster-whisper":
+        return _transcribe_with_faster_whisper(path)
+    if backend == "openai-whisper":
+        return _transcribe_with_openai_whisper(path)
+    raise RuntimeError("Free local ASR is not installed. Install faster-whisper or openai-whisper.")
+
+
+def _transcribe_with_faster_whisper(path: Path) -> str:
+    return _run_local_asr_worker("faster-whisper", path)
+
+
+def _transcribe_with_openai_whisper(path: Path) -> str:
+    return _run_local_asr_worker("openai-whisper", path)
+
+
+def _run_local_asr_worker(backend: str, path: Path) -> str:
+    timeout = int(os.environ.get("KOL_LOCAL_ASR_TIMEOUT_SECONDS") or "1800")
+    command = [
+        sys.executable,
+        "-X",
+        "utf8",
+        "-m",
+        "scripts.kol_watchlist.local_asr_worker",
+        "--backend",
+        backend,
+        "--input",
+        str(path),
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if completed.returncode != 0:
+        detail = _short_error(completed.stderr or completed.stdout or f"worker exited with code {completed.returncode}")
+        raise RuntimeError(f"local ASR worker failed: {detail}")
+    try:
+        payload = json.loads(completed.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("local ASR worker returned invalid output.") from exc
+    return clean_text(str(payload.get("text") or ""))
+
+
 def _download_media(url: str, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     max_download_bytes = int(float(os.environ.get("KOL_ASR_MAX_DOWNLOAD_MB") or "250") * 1024 * 1024)
@@ -372,14 +422,41 @@ def _filename_from_url(url: str, *, default_name: str) -> str:
 
 
 def _asr_readiness() -> tuple[bool, list[str]]:
+    if _prefer_local_asr():
+        return True, []
     missing: list[str] = []
+    if not _local_asr_backend():
+        missing.append("missing free local Whisper")
     if not os.environ.get("OPENAI_API_KEY"):
         missing.append("missing OPENAI_API_KEY")
-    if not _ffmpeg_executable():
-        missing.append("missing ffmpeg")
+    if os.environ.get("OPENAI_API_KEY") and not _ffmpeg_executable():
+        missing.append("missing ffmpeg for OpenAI-sized chunking")
     if missing:
         return False, ["ASR transcript fallback is unavailable: " + ", ".join(missing) + "."]
     return True, []
+
+
+def _prefer_local_asr() -> bool:
+    backend = os.environ.get("KOL_ASR_BACKEND", "auto").strip().lower()
+    if backend in {"local", "whisper", "faster-whisper", "faster_whisper"}:
+        return bool(_local_asr_backend())
+    if backend == "openai":
+        return False
+    return bool(_local_asr_backend())
+
+
+def _local_asr_backend() -> str:
+    try:
+        import faster_whisper  # noqa: F401
+    except Exception:
+        pass
+    else:
+        return "faster-whisper"
+    try:
+        import whisper  # noqa: F401
+    except Exception:
+        return ""
+    return "openai-whisper"
 
 
 def _max_asr_file_bytes() -> int:

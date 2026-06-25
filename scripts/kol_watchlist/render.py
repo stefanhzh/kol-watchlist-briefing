@@ -180,7 +180,7 @@ def render_html(report: WatchlistReport) -> str:
     .item {{
       border: 1px solid var(--line);
       border-radius: 8px;
-      padding: 14px;
+      padding: 16px;
       background: #ffffff;
     }}
     .item-top {{ display: flex; gap: 12px; align-items: flex-start; }}
@@ -195,10 +195,20 @@ def render_html(report: WatchlistReport) -> str:
       font-weight: 800;
       font-size: 13px;
     }}
-    .item h2 {{ margin: 0; font-size: 16px; line-height: 1.35; letter-spacing: 0; }}
+    .item h2 {{ margin: 0; font-size: 17px; line-height: 1.38; letter-spacing: 0; }}
     .meta {{ margin-top: 6px; color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; }}
-    .summary {{ margin: 10px 0 0; color: #344054; font-size: 14px; }}
-    .material {{ margin-top: 8px; color: var(--muted); font-size: 12px; }}
+    .summary {{
+      margin: 12px 0 0;
+      color: #293647;
+      font-size: 14px;
+      white-space: pre-line;
+      background: #fbfcfe;
+      border-left: 3px solid var(--accent);
+      padding: 10px 12px;
+      border-radius: 0 6px 6px 0;
+    }}
+    .material {{ margin-top: 10px; color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; }}
+    .material span {{ border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; background: #fff; }}
     .why {{ margin-top: 10px; color: var(--accent); font-size: 13px; }}
     .badge {{
       display: inline-flex;
@@ -216,7 +226,7 @@ def render_html(report: WatchlistReport) -> str:
     .status-ok {{ color: var(--ok); background: #ecfdf3; }}
     .status-failed, .status-not_configured {{ color: var(--bad); background: #fef3f2; }}
     .status-skipped, .status-stale {{ color: var(--warn); background: #fffaeb; }}
-    .note {{ margin-top: 6px; color: var(--muted); font-size: 12px; }}
+    .note {{ margin-top: 6px; color: var(--muted); font-size: 12px; white-space: pre-line; }}
     .empty {{ color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 18px; background: #fbfcfe; }}
     @media (max-width: 900px) {{
       .layout {{ grid-template-columns: 1fr; }}
@@ -258,7 +268,7 @@ def render_html(report: WatchlistReport) -> str:
 
 def _html_item(index: int, item: WatchItem, *, compact: bool = False) -> str:
     url = item.canonical_url or item.url
-    summary = _truncate(item.content_brief or item.transcript_text or item.enriched_text or item.text, 420)
+    summary = _truncate(item.content_brief or item.transcript_text or item.enriched_text or item.text, 760)
     reasons = "; ".join(item.importance_reasons[:3])
     meta = [
         item.account_display_name,
@@ -269,7 +279,12 @@ def _html_item(index: int, item: WatchItem, *, compact: bool = False) -> str:
     meta_html = "".join(f"<span>{escape(str(part))}</span>" for part in meta if part)
     summary_html = "" if compact or not summary else f'<p class="summary">{escape(summary)}</p>'
     material = _material_status(item)
-    material_html = "" if compact or not material else f'<div class="material">{escape(material)}</div>'
+    material_html = "" if compact or not material else (
+        '<div class="material">'
+        f'<span>{escape(material)}</span>'
+        f'<span>{escape(_source_label(item))}</span>'
+        "</div>"
+    )
     why_html = "" if not reasons else f'<div class="why">{escape(reasons)}</div>'
     return f"""
     <article class="item">
@@ -320,6 +335,17 @@ def _material_status(item: WatchItem) -> str:
     if item.text:
         return f"已抓到简介，约 {len(item.text)} 字。"
     return ""
+
+
+def _source_label(item: WatchItem) -> str:
+    labels = {
+        "youtube": "公开视频/字幕源",
+        "xiaoyuzhou": "播客节目页",
+        "bilibili": "B站空间页",
+        "we_mp_rss": "本地微信公众号库",
+        "xiaohongshu": "小红书实验源",
+    }
+    return labels.get(item.platform, item.source_reliability or item.platform)
 
 
 def render_content_manuscript(report: WatchlistReport) -> str:

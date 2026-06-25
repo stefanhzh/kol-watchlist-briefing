@@ -87,7 +87,7 @@ When the user asks to check whether a coworker's machine is ready, run `doctor`.
 - Xiaoyuzhou should use the podcast page URL. An episode URL can be used to resolve the parent podcast.
 - We-MP-RSS needs a local database path on that computer, or `WE_MP_RSS_DB_PATH`.
 - Xiaohongshu needs an exact creator/profile hint plus local MCP/API or logged-in browser/MediaCrawler state.
-- Bilibili and Xiaoyuzhou full transcripts need ASR setup: `OPENAI_API_KEY` and `ffmpeg`.
+- Bilibili and Xiaoyuzhou full transcripts need ASR setup: prefer free local Whisper (`faster-whisper` or `openai-whisper`); hosted OpenAI ASR via `OPENAI_API_KEY` is optional. `ffmpeg` is recommended for broad media compatibility.
 - Private Discord/X/TikTok/OAuth sources need explicit credentials or bots and should stay local.
 
 When the user asks to run a briefing, run `run`. Use `--dry-run` during development unless the user clearly wants state updated.
@@ -98,7 +98,7 @@ When the user asks to understand one specific long item after a briefing, run `d
 - We-MP-RSS/WeChat: search configured local databases by URL or title and use stored fulltext when present.
 - YouTube: pull public captions with `yt-dlp` when available.
 - Bilibili: fetch latest videos through a browser-backed public space page flow. Full transcript requires the ASR setup above.
-- Xiaoyuzhou and Bilibili ASR: when `OPENAI_API_KEY` and `ffmpeg` are present, the workflow can download public media/audio and write `transcripts/.../transcript.txt`; otherwise it must emit a transcript diagnostic and fall back to shownotes/description.
+- Xiaoyuzhou and Bilibili ASR: when free local Whisper (`faster-whisper`/`openai-whisper`) or hosted OpenAI ASR is available, the workflow can download public media/audio and write `transcripts/.../transcript.txt`; otherwise it must emit a transcript diagnostic and fall back to shownotes/description.
 - Generic web pages: use optional Crawl4AI if available.
 
 When the user asks to add a new source, first identify the platform capability:

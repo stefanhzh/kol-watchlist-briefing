@@ -130,7 +130,7 @@ def doctor(args: argparse.Namespace) -> None:
     print("- Xiaoyuzhou: provide a podcast_url; an episode_url can be used to resolve the podcast.")
     print("- We-MP-RSS: install/run We-MP-RSS locally, then provide db_path or WE_MP_RSS_DB_PATH.")
     print("- Xiaohongshu: provide the exact creator name/profile hint, plus local MCP or logged-in MediaCrawler browser state.")
-    print("- Bilibili/Xiaoyuzhou full transcripts: set OPENAI_API_KEY and install ffmpeg for ASR.")
+    print("- Bilibili/Xiaoyuzhou full transcripts: install faster-whisper/openai-whisper for free local ASR, or set OPENAI_API_KEY for hosted ASR.")
     print("- Private Discord/X/TikTok/Reddit OAuth sources need explicit tokens or bots; keep those local.")
     print("- Crawl4AI fulltext is optional. Use enrichment_level=crawl4ai or browser_fulltext, then install crawl4ai locally.")
     print("- Never commit config/kol_watchlist.yaml, cookies, tokens, browser state, or local databases.")

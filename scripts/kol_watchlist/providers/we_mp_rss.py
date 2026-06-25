@@ -34,11 +34,16 @@ class WeMpRssProvider(BaseProvider):
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
         latest_rows: list[dict[str, Any]] = []
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours) if lookback_hours > 0 else None
+        feed_rows: list[dict[str, Any]] = []
+        effective_lookback_hours = lookback_hours
+        if lookback_hours > 0:
+            effective_lookback_hours = min(lookback_hours, _stale_after_hours(account))
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=effective_lookback_hours) if effective_lookback_hours > 0 else None
         for index, db_path in enumerate(db_paths, start=1):
             try:
                 rows.extend(self._fetch_db_rows(db_path, account, cutoff=cutoff, limit=max(account.fetch_limit * 3, 20)))
                 latest_rows.extend(self._fetch_db_rows(db_path, account, cutoff=None, limit=1))
+                feed_rows.extend(self._fetch_feed_rows(db_path, account))
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"database[{index}]: {exc.__class__.__name__}: {exc}")
 
@@ -57,7 +62,7 @@ class WeMpRssProvider(BaseProvider):
             if len(items) >= account.fetch_limit:
                 break
 
-        diagnostics = self._build_diagnostics(account, latest_rows, lookback_hours=lookback_hours)
+        diagnostics = self._build_diagnostics(account, latest_rows, feed_rows, lookback_hours=lookback_hours)
         status = "ok" if items or not errors else "failed"
         if items and errors:
             status = "partial"
@@ -141,6 +146,33 @@ class WeMpRssProvider(BaseProvider):
             connection.close()
         return rows
 
+    def _fetch_feed_rows(self, db_path: Path, account: WatchAccount) -> list[dict[str, Any]]:
+        where = ["(status IS NULL OR status = 1)"]
+        params: list[Any] = []
+        if account.include_mp_names:
+            placeholders = ", ".join("?" for _ in account.include_mp_names)
+            where.append(f"mp_name IN ({placeholders})")
+            params.extend(account.include_mp_names)
+        if account.include_mp_ids:
+            placeholders = ", ".join("?" for _ in account.include_mp_ids)
+            where.append(f"id IN ({placeholders})")
+            params.extend(account.include_mp_ids)
+        if not account.include_mp_names and not account.include_mp_ids and account.display_name:
+            where.append("mp_name = ?")
+            params.append(account.display_name)
+        sql = f"""
+            SELECT id, mp_name, sync_time, update_time, updated_at, faker_id
+            FROM feeds
+            WHERE {" AND ".join(where)}
+            ORDER BY COALESCE(update_time, sync_time, 0) DESC
+        """
+        connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            connection.row_factory = sqlite3.Row
+            return [dict(row) for row in connection.execute(sql, params).fetchall()]
+        finally:
+            connection.close()
+
     def _row_to_item(self, account: WatchAccount, row: dict[str, Any]) -> WatchItem | None:
         title = clean_text(row.get("title") or "")
         url = clean_text(row.get("url") or "")
@@ -186,34 +218,48 @@ class WeMpRssProvider(BaseProvider):
         self,
         account: WatchAccount,
         latest_rows: list[dict[str, Any]],
+        feed_rows: list[dict[str, Any]],
         *,
         lookback_hours: int,
     ) -> list[str]:
+        diagnostics: list[str] = []
+        latest_feed_sync = _latest_feed_sync(feed_rows)
+        latest_article_time = _unix_to_datetime(latest_rows[0].get("publish_time")) if latest_rows else None
+        if latest_feed_sync and latest_article_time:
+            if latest_feed_sync > latest_article_time + timedelta(hours=1):
+                diagnostics.append(
+                    (
+                        "We-MP-RSS has attempted to sync this public account at "
+                        f"{latest_feed_sync.astimezone().isoformat(timespec='seconds')}, "
+                        "but the newest stored article is older. This usually means the WeChat session is invalid, "
+                        "the account fetch returned 0 articles, or the crawler hit platform limits."
+                    )
+                )
         if latest_rows:
-            latest_time = _unix_to_datetime(latest_rows[0].get("publish_time"))
+            latest_time = latest_article_time
             if latest_time is None:
-                return []
+                return diagnostics
             stale_after_hours = _stale_after_hours(account)
             age_hours = (datetime.now(timezone.utc) - latest_time).total_seconds() / 3600
             if age_hours > stale_after_hours:
-                return [
+                diagnostics.append(
                     (
                         "No recent We-MP-RSS articles found. Latest matching article is "
                         f"{latest_time.astimezone().isoformat(timespec='seconds')}; "
                         "check whether We-MP-RSS login/session or scheduled crawling has expired."
                     )
-                ]
-            return []
+                )
+            return diagnostics
         if account.include_mp_names or account.include_mp_ids:
-            return [
-                "No We-MP-RSS articles matched the configured public-account filters; confirm include_mp_names/include_mp_ids."
-            ]
-        return [
+            diagnostics.append("No We-MP-RSS articles matched the configured public-account filters; confirm include_mp_names/include_mp_ids.")
+            return diagnostics
+        diagnostics.append(
             (
                 f"No We-MP-RSS articles found in the last {lookback_hours}h or in the local archive; "
                 "check whether We-MP-RSS has crawled successfully and whether login/session is valid."
             )
-        ]
+        )
+        return diagnostics
 
 
 def _split_paths(value: str) -> list[str]:
@@ -258,7 +304,21 @@ def _stale_after_hours(account: WatchAccount) -> int:
 
 
 def _has_stale_diagnostic(diagnostics: list[str]) -> bool:
-    return any("No recent We-MP-RSS articles found" in diagnostic for diagnostic in diagnostics)
+    return any(
+        "No recent We-MP-RSS articles found" in diagnostic
+        or "has attempted to sync this public account" in diagnostic
+        for diagnostic in diagnostics
+    )
+
+
+def _latest_feed_sync(feed_rows: list[dict[str, Any]]) -> datetime | None:
+    latest: datetime | None = None
+    for row in feed_rows:
+        for key in ("update_time", "sync_time"):
+            value = _unix_to_datetime(row.get(key))
+            if value is not None and (latest is None or value > latest):
+                latest = value
+    return latest
 
 
 def _text_preview(value: str, max_chars: int = 260) -> str:

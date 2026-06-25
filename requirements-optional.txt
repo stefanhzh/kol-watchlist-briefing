@@ -2,3 +2,7 @@
 # After installing, run Crawl4AI's browser setup command if your environment
 # requires it.
 crawl4ai>=0.8.0
+
+# Optional transcript enrichment for YouTube captions and local free ASR.
+yt-dlp>=2024.8.6
+faster-whisper>=1.1.0
