@@ -66,6 +66,7 @@ class WatchItem:
     enrichment_status: str = "metadata"
     enriched_text: str = ""
     transcript_text: str = ""
+    content_brief: str = ""
     comments_summary: str = ""
     importance_score: float = 0.0
     importance_reasons: list[str] = field(default_factory=list)

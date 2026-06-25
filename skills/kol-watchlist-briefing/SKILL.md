@@ -48,6 +48,12 @@ Add a Xiaoyuzhou podcast or episode:
 python -X utf8 -m scripts.kol_watchlist.cli add-xiaoyuzhou "https://www.xiaoyuzhoufm.com/podcast/PODCAST_ID" --display-name "Podcast Name"
 ```
 
+Add an experimental Xiaohongshu creator/search source:
+
+```bash
+python -X utf8 -m scripts.kol_watchlist.cli add-xiaohongshu --display-name "Creator Name" --creator "Creator Name"
+```
+
 Diagnose setup:
 
 ```bash
@@ -80,6 +86,8 @@ When the user asks to check whether a coworker's machine is ready, run `doctor`.
 - RSS, GitHub Atom, RSSHub, and podcast feeds need a public feed URL.
 - Xiaoyuzhou should use the podcast page URL. An episode URL can be used to resolve the parent podcast.
 - We-MP-RSS needs a local database path on that computer, or `WE_MP_RSS_DB_PATH`.
+- Xiaohongshu needs an exact creator/profile hint plus local MCP/API or logged-in browser/MediaCrawler state.
+- Bilibili and Xiaoyuzhou full transcripts need ASR setup: `OPENAI_API_KEY` and `ffmpeg`.
 - Private Discord/X/TikTok/OAuth sources need explicit credentials or bots and should stay local.
 
 When the user asks to run a briefing, run `run`. Use `--dry-run` during development unless the user clearly wants state updated.
@@ -88,7 +96,9 @@ When the user asks to understand one specific long item after a briefing, run `d
 
 - Xiaoyuzhou: extract public shownotes, transcript when exposed, and comments.
 - We-MP-RSS/WeChat: search configured local databases by URL or title and use stored fulltext when present.
-- Bilibili: probe public page/Crawl4AI material and clearly report that subtitle/audio transcription is not implemented by default.
+- YouTube: pull public captions with `yt-dlp` when available.
+- Bilibili: fetch latest videos through a browser-backed public space page flow. Full transcript requires the ASR setup above.
+- Xiaoyuzhou and Bilibili ASR: when `OPENAI_API_KEY` and `ffmpeg` are present, the workflow can download public media/audio and write `transcripts/.../transcript.txt`; otherwise it must emit a transcript diagnostic and fall back to shownotes/description.
 - Generic web pages: use optional Crawl4AI if available.
 
 When the user asks to add a new source, first identify the platform capability:
@@ -120,6 +130,8 @@ Use these preferred inputs:
 - We-MP-RSS: `db_path` or environment variable `WE_MP_RSS_DB_PATH`; optionally `include_mp_names`.
 - GitHub releases: `https://github.com/OWNER/REPO/releases.atom` as an RSS source.
 - Bilibili via RSSHub: `https://rsshub.app/bilibili/user/dynamic/UID` or `/video/UID`.
+- Bilibili native browser mode: `platform: bilibili`, `account_id` as UP UID, `source_mode: browser_api`.
+- Xiaohongshu: `platform: xiaohongshu`, exact `display_name`/`handle` or `--creator`; local MCP can be configured with `XIAOHONGSHU_MCP_API_BASE` and optional `XIAOHONGSHU_MCP_TOKEN`.
 - Telegram public channel via RSSHub: `https://rsshub.app/telegram/channel/CHANNEL_USERNAME`.
 
 Use `priority`, `topics`, `fetch_limit`, `include_replies`, `include_comments`, and `enrichment_level` when adding sources. Prefer `priority: high` only for sources the user explicitly says are important.
@@ -130,7 +142,7 @@ Briefings are written under `reports/kol_watchlist/<timestamp>/`.
 
 The report should rank items by importance, not just time. Explain that the current MVP score uses account priority, topic match, recency, engagement signals when present, content type, enrichment status, and source reliability.
 
-The current MVP summary is extracted from source metadata, RSS descriptions, Xiaoyuzhou show notes, or local We-MP-RSS article text. It is not yet a universal LLM-generated summary unless a later summarizer is added.
+Reports include `content_brief` text built from the best available material in this order: transcript, full text/shownotes, source description, then comments. They also write `content_manuscript.md`, which is the all-text material pack for reading or downstream summarization.
 
 ## Migration Notes
 

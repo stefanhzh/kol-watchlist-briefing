@@ -22,7 +22,8 @@ from scripts.kol_watchlist.config import (  # noqa: E402
     ensure_config_from_example,
     load_watchlist_config,
 )
-from scripts.kol_watchlist.utils import request_text  # noqa: E402
+from scripts.kol_watchlist.content_brief import enrich_items_with_content_briefs  # noqa: E402
+from scripts.kol_watchlist.utils import parse_datetime, request_text  # noqa: E402
 from scripts.kol_watchlist.dedupe import dedupe_items  # noqa: E402
 from scripts.kol_watchlist.deep_dive import deep_dive, write_deep_dive_outputs  # noqa: E402
 from scripts.kol_watchlist.enrichers.crawl4ai_fulltext import (  # noqa: E402
@@ -34,6 +35,7 @@ from scripts.kol_watchlist.providers import provider_for  # noqa: E402
 from scripts.kol_watchlist.render import write_outputs  # noqa: E402
 from scripts.kol_watchlist.scoring import score_items  # noqa: E402
 from scripts.kol_watchlist.state import filter_unseen_items, load_state, mark_seen, save_state  # noqa: E402
+from scripts.kol_watchlist.transcripts import enrich_items_with_transcripts, transcript_environment_diagnostics  # noqa: E402
 
 
 REPORTS_DIR = ROOT / "reports" / "kol_watchlist"
@@ -42,7 +44,7 @@ DEFAULT_CONFIG_PATH = ROOT / "config" / "kol_watchlist.yaml"
 EXAMPLE_CONFIG_PATH = ROOT / "config" / "kol_watchlist.example.yaml"
 RECIPES_PATH = ROOT / "config" / "kol_watchlist.recipes.yaml"
 DEFAULT_STATE_PATH = ROOT / "data" / "kol_watchlist" / "state.json"
-COMMANDS = {"init", "list", "doctor", "run", "add-rss", "add-youtube", "add-xiaoyuzhou", "deep-dive"}
+COMMANDS = {"init", "list", "doctor", "run", "add-rss", "add-youtube", "add-xiaoyuzhou", "add-xiaohongshu", "deep-dive"}
 
 
 def default_output_dir() -> Path:
@@ -118,11 +120,17 @@ def doctor(args: argparse.Namespace) -> None:
         message = "crawl4ai is installed." if status == "ok" else "Install crawl4ai and its browser runtime before using browser fulltext."
         print(f"- [{status}] enrichment / crawl4ai: {message}")
     print("")
+    print("Transcript checks:")
+    for line in transcript_environment_diagnostics():
+        print(f"- {line}")
+    print("")
     print("What coworkers need to configure:")
     print("- YouTube: provide a channel_id or a feed_url.")
     print("- RSS/podcast/GitHub Atom/RSSHub: provide a public feed_url.")
     print("- Xiaoyuzhou: provide a podcast_url; an episode_url can be used to resolve the podcast.")
     print("- We-MP-RSS: install/run We-MP-RSS locally, then provide db_path or WE_MP_RSS_DB_PATH.")
+    print("- Xiaohongshu: provide the exact creator name/profile hint, plus local MCP or logged-in MediaCrawler browser state.")
+    print("- Bilibili/Xiaoyuzhou full transcripts: set OPENAI_API_KEY and install ffmpeg for ASR.")
     print("- Private Discord/X/TikTok/Reddit OAuth sources need explicit tokens or bots; keep those local.")
     print("- Crawl4AI fulltext is optional. Use enrichment_level=crawl4ai or browser_fulltext, then install crawl4ai locally.")
     print("- Never commit config/kol_watchlist.yaml, cookies, tokens, browser state, or local databases.")
@@ -180,6 +188,16 @@ def add_xiaoyuzhou(args: argparse.Namespace) -> None:
     _append_account(args, account)
 
 
+def add_xiaohongshu(args: argparse.Namespace) -> None:
+    account = _base_account_from_args(args, platform="xiaohongshu")
+    if args.creator:
+        account["handle"] = args.creator.strip()
+    account["source_mode"] = args.source_mode or "local_connector"
+    if not args.enrichment_level:
+        account["enrichment_level"] = "metadata"
+    _append_account(args, account)
+
+
 def run_deep_dive(args: argparse.Namespace) -> tuple[object, dict[str, str]]:
     _ensure_default_config(args)
     report = deep_dive(
@@ -197,7 +215,8 @@ def run_deep_dive(args: argparse.Namespace) -> tuple[object, dict[str, str]]:
 def run(args: argparse.Namespace) -> tuple[WatchlistReport, dict[str, str]]:
     _ensure_default_config(args)
     config = load_watchlist_config(args.config)
-    lookback_hours = args.lookback_hours or config.default_lookback_hours
+    lookback_hours = args.lookback_hours or (24 * 365 * 10 if args.latest_per_account else config.default_lookback_hours)
+    output_dir = args.output_dir or default_output_dir()
     fetched_items: list[WatchItem] = []
     source_summaries: list[dict[str, object]] = []
 
@@ -235,9 +254,26 @@ def run(args: argparse.Namespace) -> tuple[WatchlistReport, dict[str, str]]:
             }
         )
     state = load_state(args.state)
-    unseen = filter_unseen_items(deduped, state) if not args.include_seen else deduped
-    ranked = score_items(unseen, config, lookback_hours=lookback_hours)
-    if not args.dry_run:
+    if args.latest_per_account:
+        candidates = _latest_items_per_account(deduped)
+    else:
+        candidates = filter_unseen_items(deduped, state) if not args.include_seen else deduped
+    transcript_summary = enrich_items_with_transcripts(candidates, output_dir=output_dir / "transcripts")
+    if transcript_summary.attempted or transcript_summary.skipped or transcript_summary.errors:
+        source_summaries.append(
+            {
+                "platform": "enrichment",
+                "account": "transcript",
+                "account_key": "enrichment:transcript",
+                "status": "ok" if transcript_summary.enriched else "skipped",
+                "raw_count": transcript_summary.enriched,
+                "error": "",
+                "diagnostics": transcript_summary.to_diagnostics(),
+            }
+        )
+    enrich_items_with_content_briefs(candidates)
+    ranked = score_items(candidates, config, lookback_hours=lookback_hours)
+    if not args.dry_run and not args.latest_per_account:
         mark_seen(ranked, state)
         save_state(args.state, state)
 
@@ -251,11 +287,11 @@ def run(args: argparse.Namespace) -> tuple[WatchlistReport, dict[str, str]]:
             "deduped_items": len(deduped),
             "included_seen": args.include_seen,
             "dry_run": args.dry_run,
+            "latest_per_account": args.latest_per_account,
         },
         source_summaries=source_summaries,
         items=ranked,
     )
-    output_dir = args.output_dir or default_output_dir()
     written = write_outputs(output_dir, report, args.formats)
     return report, written
 
@@ -302,6 +338,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_xiaoyuzhou_parser.add_argument("source")
     add_xiaoyuzhou_parser.add_argument("--source-mode", default="")
 
+    add_xiaohongshu_parser = subparsers.add_parser("add-xiaohongshu", help="Add an experimental Xiaohongshu creator/search source.")
+    _add_add_args(add_xiaohongshu_parser, default_enrichment="")
+    add_xiaohongshu_parser.add_argument("--creator", default="", help="Exact creator name or profile hint.")
+    add_xiaohongshu_parser.add_argument("--source-mode", default="local_connector")
+
     deep_dive_parser = subparsers.add_parser("deep-dive", help="Build an on-demand long-content material pack.")
     _add_config_args(deep_dive_parser)
     deep_dive_parser.add_argument("query", help="Episode/article/video URL, or a title from a recent report.")
@@ -331,6 +372,7 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--format", dest="formats", type=parse_formats, default={"md", "json"})
     parser.add_argument("--include-seen", action="store_true", help="Include items already present in local state.")
+    parser.add_argument("--latest-per-account", action="store_true", help="Return the newest item per configured account.")
     parser.add_argument("--dry-run", action="store_true", help="Do not update local last-seen state.")
 
 
@@ -378,6 +420,22 @@ def _append_account(args: argparse.Namespace, account: dict[str, object]) -> Non
 
 def _split_csv(value: str) -> list[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _latest_items_per_account(items: list[WatchItem]) -> list[WatchItem]:
+    latest: dict[str, WatchItem] = {}
+    for item in items:
+        key = item.state_key or f"{item.platform}:{item.account_display_name or item.account_id}"
+        current = latest.get(key)
+        if current is None or _item_sort_key(item) > _item_sort_key(current):
+            latest[key] = item
+    return list(latest.values())
+
+
+def _item_sort_key(item: WatchItem) -> tuple[float, str]:
+    parsed = parse_datetime(item.published_at)
+    timestamp = parsed.timestamp() if parsed else 0.0
+    return (timestamp, item.title)
 
 
 def _parse_youtube_source(source: str) -> dict[str, str]:
@@ -441,6 +499,8 @@ def _source_hint(account: WatchAccount) -> str:
     if account.platform in {"we_mp_rss", "wechat"}:
         selected = len(account.include_mp_names) + len(account.include_mp_ids)
         return "local_db" + (f", selected_accounts={selected}" if selected else "")
+    if account.platform in {"xiaohongshu", "xhs"}:
+        return account.source_mode or "experimental_connector"
     return account.source_mode or "custom"
 
 
@@ -466,6 +526,14 @@ def _doctor_account(account: WatchAccount) -> tuple[str, str]:
         if any(path.exists() and path.is_file() for path in db_paths):
             return "ok", "Ready. Local database file is accessible."
         return "needs_local_file", "A local database is configured but not accessible on this computer."
+    if account.platform in {"xiaohongshu", "xhs"}:
+        if not (account.display_name or account.handle or account.account_id):
+            return "needs_input", "Add exact creator name, handle, or profile hint."
+        if os.environ.get("XIAOHONGSHU_MCP_API_BASE"):
+            return "ok", "Ready through local Xiaohongshu MCP/API."
+        if _chrome_cdp_reachable():
+            return "ok", "Ready through logged-in browser/MediaCrawler path."
+        return "needs_login_state", "Configured, but stable capture needs XIAOHONGSHU_MCP_API_BASE or a logged-in Chrome CDP session."
     return "ok", "Provider is registered. Check platform-specific credentials if needed."
 
 
@@ -483,6 +551,14 @@ def _configured_db_paths(account: WatchAccount) -> list[Path]:
 def _crawl4ai_installed() -> bool:
     try:
         import crawl4ai  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _chrome_cdp_reachable() -> bool:
+    try:
+        request_text("http://127.0.0.1:9222/json/version", timeout=2)
     except Exception:
         return False
     return True
@@ -507,6 +583,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "add-xiaoyuzhou":
         add_xiaoyuzhou(args)
+        return
+    if args.command == "add-xiaohongshu":
+        add_xiaohongshu(args)
         return
     if args.command == "deep-dive":
         report, written = run_deep_dive(args)

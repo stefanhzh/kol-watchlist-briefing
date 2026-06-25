@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import io
 import json
+import os
 from types import ModuleType, SimpleNamespace
 from pathlib import Path
 import sys
@@ -22,10 +23,12 @@ if str(ROOT) not in sys.path:
 
 from scripts.kol_watchlist import cli  # noqa: E402
 from scripts.kol_watchlist.config import load_watchlist_config  # noqa: E402
+from scripts.kol_watchlist.content_brief import build_content_brief  # noqa: E402
 from scripts.kol_watchlist.deep_dive import deep_dive  # noqa: E402
 from scripts.kol_watchlist.dedupe import dedupe_items  # noqa: E402
 from scripts.kol_watchlist.enrichers.crawl4ai_fulltext import enrich_items_with_crawl4ai  # noqa: E402
 from scripts.kol_watchlist.models import WatchAccount, WatchItem, WatchlistConfig, WatchlistReport  # noqa: E402
+from scripts.kol_watchlist.providers.bilibili import BilibiliProvider  # noqa: E402
 from scripts.kol_watchlist.providers.rss import RssProvider  # noqa: E402
 from scripts.kol_watchlist.providers.we_mp_rss import WeMpRssProvider  # noqa: E402
 from scripts.kol_watchlist.providers.xiaoyuzhou import XiaoyuzhouProvider  # noqa: E402
@@ -33,6 +36,7 @@ from scripts.kol_watchlist.providers.youtube import YouTubeProvider  # noqa: E40
 from scripts.kol_watchlist.render import render_markdown  # noqa: E402
 from scripts.kol_watchlist.scoring import score_items  # noqa: E402
 from scripts.kol_watchlist.state import filter_unseen_items, load_state, mark_seen  # noqa: E402
+from scripts.kol_watchlist.transcripts import parse_vtt  # noqa: E402
 
 
 RSS_FIXTURE = """<?xml version="1.0" encoding="UTF-8" ?>
@@ -151,6 +155,37 @@ accounts:
         self.assertEqual(item.content_id, "abc123")
         self.assertEqual(item.source_reliability, "official_rss")
 
+    def test_bilibili_provider_normalizes_browser_video_items(self) -> None:
+        account = WatchAccount(
+            platform="bilibili",
+            account_id="538596213",
+            display_name="罗永浩的十字路口",
+            priority="high",
+            topics=["tech"],
+            fetch_limit=5,
+            source_mode="browser_api",
+        )
+        videos = [
+            {
+                "title": "【正片】王晶×罗永浩",
+                "bvid": "BV19vEd6hEpn",
+                "author": "罗永浩的十字路口",
+                "description": "深度播客节目",
+                "created": 1781150400,
+                "play": 886960,
+                "comment": 2414,
+                "video_review": 16019,
+            }
+        ]
+        items = BilibiliProvider()._items_from_vlist(account, videos, lookback_hours=24 * 30)
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item.platform, "bilibili")
+        self.assertEqual(item.content_type, "video")
+        self.assertEqual(item.content_id, "BV19vEd6hEpn")
+        self.assertEqual(item.source_reliability, "browser_api")
+        self.assertEqual(item.metrics["play"], 886960)
+
     def test_dedupe_and_state_filter_seen_items(self) -> None:
         item = WatchItem(
             id="rss:1",
@@ -240,6 +275,43 @@ accounts:
         self.assertIn("## 最值得先看", markdown)
         self.assertIn("[AI agent launch](https://example.com/a)", markdown)
         self.assertIn("## 抓取诊断", markdown)
+
+    def test_content_brief_prefers_transcript_material(self) -> None:
+        item = WatchItem(
+            id="1",
+            platform="youtube",
+            account_id="channel",
+            account_display_name="Channel",
+            account_priority="high",
+            content_id="video",
+            content_type="video",
+            title="乌克兰无人机奇袭莫斯科",
+            text="RSS description",
+            transcript_text="本期讨论乌克兰无人机如何绕过俄方防空体系。核心变化是低成本无人机开始影响纵深目标，莫斯科炼油厂成为案例。",
+            url="https://youtube.com/watch?v=video",
+            canonical_url="https://youtube.com/watch?v=video",
+        )
+        brief = build_content_brief(item)
+        self.assertIn("已抓到字幕/transcript", brief)
+        self.assertIn("无人机", brief)
+
+    def test_parse_vtt_removes_timestamps_and_duplicate_caption_lines(self) -> None:
+        text = parse_vtt(
+            """WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+大家好 今天我们谈乌克兰无人机
+
+00:00:02.000 --> 00:00:03.000
+大家好 今天我们谈乌克兰无人机
+
+00:00:03.000 --> 00:00:05.000
+它为什么能影响莫斯科炼油厂
+"""
+        )
+        self.assertIn("乌克兰无人机", text)
+        self.assertIn("莫斯科炼油厂", text)
+        self.assertEqual(text.count("大家好"), 1)
 
     def test_report_json_omits_raw_private_fields(self) -> None:
         item = WatchItem(
@@ -518,8 +590,10 @@ accounts:
                 topics=["openai"],
                 fetch_limit=5,
                 enrichment_level="fulltext",
+                raw={"stale_after_hours": 24 * 60},
             )
-            result = WeMpRssProvider().fetch(account, lookback_hours=24 * 30)
+            with patch.dict(os.environ, {}, clear=True):
+                result = WeMpRssProvider().fetch(account, lookback_hours=24 * 30)
         self.assertEqual(result.status, "ok")
         self.assertEqual(len(result.items), 1)
         item = result.items[0]
@@ -542,6 +616,33 @@ accounts:
             )
             result = WeMpRssProvider().fetch(account, lookback_hours=24 * 30)
         self.assertEqual(result.items, [])
+
+    def test_we_mp_rss_provider_warns_when_db_path_missing(self) -> None:
+        account = WatchAccount(
+            platform="we_mp_rss",
+            display_name="WeChat Public Accounts",
+            fetch_limit=5,
+        )
+        with patch.dict(os.environ, {}, clear=True):
+            result = WeMpRssProvider().fetch(account, lookback_hours=24)
+        self.assertEqual(result.status, "not_configured")
+        self.assertIn("WE_MP_RSS_DB_PATH", " ".join(result.diagnostics))
+
+    def test_we_mp_rss_provider_warns_when_archive_is_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "we_mp_rss.db"
+            self._create_we_mp_rss_db(db_path, published_at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+            account = WatchAccount(
+                platform="we_mp_rss",
+                display_name="WeChat Public Accounts",
+                db_path=str(db_path),
+                fetch_limit=5,
+                raw={"stale_after_hours": 1},
+            )
+            result = WeMpRssProvider().fetch(account, lookback_hours=24)
+        self.assertEqual(result.status, "stale")
+        self.assertEqual(result.items, [])
+        self.assertIn("login/session", " ".join(result.diagnostics))
 
     def test_xiaoyuzhou_provider_reads_podcast_page_and_episode_notes(self) -> None:
         account = WatchAccount(
@@ -595,8 +696,8 @@ accounts:
         self.assertEqual(len(result.items), 1)
         self.assertIn("https://www.xiaoyuzhoufm.com/podcast/PODCAST_1", seen_urls)
 
-    def _create_we_mp_rss_db(self, db_path: Path) -> None:
-        published_at = datetime(2026, 6, 11, 1, 0, tzinfo=timezone.utc)
+    def _create_we_mp_rss_db(self, db_path: Path, published_at: datetime | None = None) -> None:
+        published_at = published_at or datetime(2026, 6, 11, 1, 0, tzinfo=timezone.utc)
         connection = sqlite3.connect(db_path)
         try:
             connection.executescript(

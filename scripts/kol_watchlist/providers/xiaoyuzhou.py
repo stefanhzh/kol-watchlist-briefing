@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import timezone
 import json
 import re
+import time
 from typing import Any
 
 from .base import BaseProvider
@@ -40,7 +41,7 @@ class XiaoyuzhouProvider(BaseProvider):
                     status="skipped",
                     error="Missing podcast_url, episode_url, or feed_url.",
                 )
-            html = self.request_text(podcast_url, timeout=25)
+            html = self._request_text_with_retry(podcast_url, timeout=25)
             payload = _next_data(html)
             podcast = payload.get("props", {}).get("pageProps", {}).get("podcast") or {}
             items = self._podcast_to_items(account, podcast, lookback_hours)
@@ -50,7 +51,7 @@ class XiaoyuzhouProvider(BaseProvider):
         return ProviderResult(account=account, items=items, status="ok")
 
     def _resolve_podcast_url_from_episode(self, episode_url: str) -> str:
-        html = self.request_text(episode_url, timeout=25)
+        html = self._request_text_with_retry(episode_url, timeout=25)
         payload = _next_data(html)
         episode = payload.get("props", {}).get("pageProps", {}).get("episode") or {}
         podcast = episode.get("podcast") or {}
@@ -129,7 +130,7 @@ class XiaoyuzhouProvider(BaseProvider):
 
     def _enrich_episode_notes(self, item: WatchItem) -> None:
         try:
-            html = self.request_text(item.url, timeout=25)
+            html = self._request_text_with_retry(item.url, timeout=25)
             payload = _next_data(html)
             episode = payload.get("props", {}).get("pageProps", {}).get("episode") or {}
         except Exception:
@@ -154,6 +155,19 @@ class XiaoyuzhouProvider(BaseProvider):
                 if text:
                     snippets.append(text)
             item.comments_summary = " | ".join(snippets[:3])
+
+    def _request_text_with_retry(self, url: str, *, timeout: int) -> str:
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                return self.request_text(url, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Xiaoyuzhou request failed before any attempt was made.")
 
 
 def _next_data(html: str) -> dict[str, Any]:
